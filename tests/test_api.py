@@ -1,4 +1,4 @@
-﻿"""
+"""
 API endpoint tests for Radio Free Luna
 """
 
@@ -74,7 +74,7 @@ class TestContextAPI:
         mock_get_context.return_value = None
         
         response = client.get("/api/context")
-        assert response.status_code == 200
+        assert response.status_code == 503
         
         data = response.json()
         assert "error" in data
@@ -123,7 +123,7 @@ class TestSessionAPI:
             "/api/sessions",
             json={"theme": "rainy_day", "duration_minutes": 60}
         )
-        assert response.status_code == 200
+        assert response.status_code == 503
         
         data = response.json()
         assert "error" in data

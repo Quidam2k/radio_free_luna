@@ -9,7 +9,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Quick Start Commands
 
 ### Running the Application
-The live station runs under an external service supervisor (auto-restart, pullable logs); the local launch and restart commands live in `CLAUDE.local.md` (gitignored). The old launchers (`launch.bat`, `rfl_supervised.bat`, `setup.py`, `run_with_docker.sh`) are retired, in `archive/` (#3840, #5493). `scripts/rfl_supervisor.py` stays on disk but nothing launches it.
+The live station runs under an external service supervisor (auto-restart, pullable logs); the local launch and restart commands live in `CLAUDE.local.md` (gitignored). The old launchers (`launch.bat`, `rfl_supervised.bat`, `setup.py`, `run_with_docker.sh`) are retired, in `archive/` (#3840, #5493).
 ```bash
 # Dev only (the supervised copy already holds :8080)
 python main.py
@@ -133,7 +133,7 @@ OPENAI_API_KEY=your_key_here          # Only for DJ_LLM=openai (optional; mock f
 OPENAI_MODEL=gpt-4o-mini              # OpenAI model for DJ_LLM=openai
 DJ_LLM=anthropic                      # DJ text backend: openai (code default) | claude_cli | local | anthropic (LIVE value)
 DJ_LLM_MODEL=claude-sonnet-5-5        # model for claude_cli / anthropic
-# DJ_LLM=anthropic reads ANTHROPIC_API_KEY from env, else from the env file named by DJ_ANTHROPIC_ENV_FILE (#4154)
+# DJ_LLM=anthropic reads ANTHROPIC_API_KEY from env, else from the env file named by DJ_ANTHROPIC_ENV_FILE (set it in .env; no default) (#4154)
 AUTO_ANALYZE_TRACKS=true              # Background worker analyzes unanalyzed tracks into track_analysis
 ARCHIVE_BROADCASTS=false              # Record each broadcast to archives/<session>.mp3
 MUSIC_DIRECTORIES=/path/to/music      # Comma-separated music folders
@@ -203,7 +203,7 @@ This allows development and testing without all external services running.
 ## API Endpoints
 
 - `GET /` - Web interface (or JSON fallback)
-- `GET /health` - Basic health check
+- `GET /health` - Health check: `degraded` + `degraded_reasons`; 503 only when the database is down. API errors return a real status code with an `{"error": ...}` body
 - `GET /status` - Detailed system status
 - `GET /api` - API endpoint overview
 - `GET /api/context` - Current contextual information

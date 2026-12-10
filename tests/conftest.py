@@ -15,7 +15,8 @@ from sqlalchemy.orm import sessionmaker
 
 # Import the application
 from main import RadioFreeLuna
-from src.core.database import Base
+from src.core import database
+from src.core.database import Base, DatabaseManager
 
 
 @pytest.fixture(autouse=True)
@@ -114,6 +115,8 @@ def app(app_config, mock_openai, mock_tts_client, monkeypatch):
     monkeypatch.setenv("LOCATION", app_config["location"])
 
     radio_app = RadioFreeLuna()
+    db = DatabaseManager(app_config["database_url"])
+    monkeypatch.setattr(database, "db_manager", db)  # startup() would set this
 
     # Attach components in place of startup(). session_manager and
     # commentary_generator are REAL instances (cheap to construct, no
@@ -132,7 +135,7 @@ def app(app_config, mock_openai, mock_tts_client, monkeypatch):
     radio_app.location_analyzer.offline = True
 
     yield radio_app
-    # Nothing was started, so nothing to shut down.
+    db.engine.dispose()
 
 
 @pytest.fixture

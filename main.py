@@ -24,11 +24,14 @@ if hasattr(sys.stderr, "reconfigure"):
 from fastapi import FastAPI, HTTPException, WebSocket, Request, Body
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from fastapi.responses import FileResponse, StreamingResponse, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse, Response
+from sqlalchemy import text as sql_text
 import uvicorn
 
 # Import our modules
 from src.core.config import settings
+from src.core import database
 from src.core.database import init_database
 from src.core.file_monitor import FileMonitor
 from src.core.listener_auth import listener_auth_middleware
@@ -36,6 +39,7 @@ from src.analysis.ai_analyzer import MusicAnalysisEngine
 from src.analysis.lyrics_fetcher import LyricsFetcher
 from src.dj.session_manager import SessionManager
 from src.dj.commentary_generator import DJCommentaryGenerator
+from src.dj import llm_backend
 from src.dj import spend as dj_spend_ledger
 from src.voice.tts_config import TTSConfig
 from src.voice.tts_client import TTSWebUIClient
@@ -65,6 +69,21 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger(__name__)
+
+def _fail(status_code: int, body: dict) -> JSONResponse:
+    """An error body ({"error": ...}) with a real HTTP status (#5848)."""
+    return JSONResponse(jsonable_encoder(body), status_code=status_code)
+
+
+def _database_ok() -> bool:
+    try:
+        with database.db_manager.engine.connect() as conn:
+            conn.execute(sql_text("SELECT 1"))
+        return True
+    except Exception as e:
+        logger.warning(f"Database probe failed: {e}")
+        return False
+
 
 class RadioFreeLuna:
     def __init__(self):
@@ -117,33 +136,56 @@ class RadioFreeLuna:
         self.setup_routes()
         self.setup_static_files()
         
+    def degraded_reasons(self, database_ok: bool) -> List[str]:
+        """What is not working right now. No paid API calls (#5848)."""
+        reasons = []
+        if not database_ok:
+            reasons.append("database_down")
+        if not self.tts_client:
+            reasons.append("tts_disconnected")
+        if settings.music_directories and not (self.file_monitor and self.file_monitor.is_running):
+            reasons.append("file_monitor_down")
+        if not self.broadcaster:
+            reasons.append("broadcaster_unavailable")
+        if llm_backend.backend() == "anthropic" and not llm_backend.anthropic_key_available():
+            reasons.append("dj_llm_no_key")
+        return reasons
+
     def setup_routes(self):
         """Setup API routes and WebSocket endpoints"""
         
         # Health check
         @self.app.get("/health")
         async def health_check():
-            return {
-                "status": "healthy",
+            database_ok = await asyncio.to_thread(_database_ok)
+            reasons = self.degraded_reasons(database_ok)
+            body = {
+                "status": "healthy" if database_ok else "unhealthy",
+                "degraded": bool(reasons),
+                "degraded_reasons": reasons,
                 "version": "1.0.0",
                 "system": "Radio Free Luna",
                 "components": {
-                    "database": "connected",
+                    "database": "connected" if database_ok else "disconnected",
                     "context_manager": "active" if self.context_manager else "inactive",
                     "tts_system": "connected" if self.tts_client else "disconnected",
                     "file_monitor": "active" if self.file_monitor and self.file_monitor.is_running else "inactive",
                     "broadcaster": "active" if self.broadcaster and self.broadcaster.is_active else ("idle" if self.broadcaster else "inactive")
                 }
             }
+            return body if database_ok else _fail(503, body)
         
         # System status
         @self.app.get("/status")
         async def system_status():
+            reasons = self.degraded_reasons(await asyncio.to_thread(_database_ok))
             context = self.context_manager.get_current_context()
             
             return {
                 "system": "Radio Free Luna",
                 "status": "operational",
+                "degraded": bool(reasons),
+                "degraded_reasons": reasons,
                 "context": {
                     "description": self.context_manager.generate_context_description(),
                     "themes": self.context_manager.get_contextual_themes(),
@@ -185,12 +227,13 @@ class RadioFreeLuna:
                             "message": "Voice synthesis working",
                             "audio_length": len(audio_data)
                         }
-                return {"status": "error", "message": "TTS system not available"}
+                message = "TTS system not available"
+                return _fail(503, {"status": "error", "message": message, "error": message})
             except ValidationError as e:
-                return {"error": "Validation Failed", "detail": str(e), "status_code": 422}
+                return _fail(422, {"error": "Validation Failed", "detail": str(e), "status_code": 422})
             except Exception as e:
                 logger.error(f"Voice synthesis error: {e}")
-                return {"status": "error", "message": str(e)}
+                return _fail(500, {"status": "error", "message": str(e), "error": str(e)})
         
         @self.app.post("/api/private/speak")
         async def private_speak(request: Request,
@@ -230,11 +273,11 @@ class RadioFreeLuna:
                 request = SessionRequest(theme=theme, duration_minutes=duration_minutes)
 
                 if not self.session_manager:
-                    return {"error": "Session manager not initialized"}
+                    return _fail(503, {"error": "Session manager not initialized"})
 
                 context = self.context_manager.get_current_context()
                 if not context:
-                    return {"error": "Context not available"}
+                    return _fail(503, {"error": "Context not available"})
 
                 session = await self.session_manager.create_session(
                     theme=request.theme,
@@ -262,10 +305,10 @@ class RadioFreeLuna:
 
             except ValidationError as e:
                 logger.warning(f"Session creation validation error: {e}")
-                return {"error": "Validation Failed", "detail": str(e), "status_code": 422}
+                return _fail(422, {"error": "Validation Failed", "detail": str(e), "status_code": 422})
             except Exception as e:
                 logger.error(f"Failed to create session: {e}")
-                return {"error": str(e)}
+                return _fail(500, {"error": str(e)})
         
         # Generate contextual commentary
         @self.app.post("/api/commentary")
@@ -280,11 +323,11 @@ class RadioFreeLuna:
                 request = CommentaryRequest(text_type=text_type)
 
                 if not self.commentary_generator:
-                    return {"error": "Commentary generator not initialized"}
+                    return _fail(503, {"error": "Commentary generator not initialized"})
 
                 context = self.context_manager.get_current_context()
                 if not context:
-                    return {"error": "Context not available"}
+                    return _fail(503, {"error": "Context not available"})
 
                 if request.text_type == "contextual":
                     commentary = await self.commentary_generator.generate_contextual_interlude(
@@ -304,14 +347,14 @@ class RadioFreeLuna:
                         "context": self.context_manager.generate_context_description()
                     }
 
-                return {"error": "Could not generate commentary"}
+                return _fail(503, {"error": "Could not generate commentary"})
 
             except ValidationError as e:
                 logger.warning(f"Commentary validation error: {e}")
-                return {"error": "Validation Failed", "detail": str(e), "status_code": 422}
+                return _fail(422, {"error": "Validation Failed", "detail": str(e), "status_code": 422})
             except Exception as e:
                 logger.error(f"Failed to generate commentary: {e}")
-                return {"error": str(e)}
+                return _fail(500, {"error": str(e)})
         
         # Listener request line
         @self.app.post("/api/requests")
@@ -332,24 +375,24 @@ class RadioFreeLuna:
                 request = SongRequest(query=query, requested_by=requested_by, message=message)
 
                 if not self.session_manager:
-                    return {"error": "Session manager not initialized"}
+                    return _fail(503, {"error": "Session manager not initialized"})
 
                 matches = await self.session_manager.search_tracks(request.query, limit=5)
                 if not matches:
-                    return {
+                    return _fail(404, {
                         "queued": False,
                         "error": f"Nothing in the library matches '{request.query}'",
                         "matches": []
-                    }
+                    })
 
                 track = matches[0]
 
                 if not self.broadcaster or not self.broadcaster.is_active:
-                    return {
+                    return _fail(409, {
                         "queued": False,
                         "error": "No active broadcast — start one with POST /api/streaming/start",
                         "matches": matches
-                    }
+                    })
 
                 context = self.context_manager.get_current_context() or {}
                 acknowledgment = None
@@ -374,10 +417,10 @@ class RadioFreeLuna:
                 return result
 
             except ValidationError as e:
-                return {"error": "Validation Failed", "detail": str(e), "status_code": 422}
+                return _fail(422, {"error": "Validation Failed", "detail": str(e), "status_code": 422})
             except Exception as e:
                 logger.error(f"Failed to queue request: {e}", exc_info=True)
-                return {"error": str(e)}
+                return _fail(500, {"error": str(e)})
 
         # Get current context
         @self.app.get("/api/context")
@@ -386,7 +429,7 @@ class RadioFreeLuna:
             context = self.context_manager.get_current_context()
             
             if not context:
-                return {"error": "Context not available"}
+                return _fail(503, {"error": "Context not available"})
             
             return {
                 "description": self.context_manager.generate_context_description(),
@@ -555,11 +598,11 @@ class RadioFreeLuna:
                 request = SessionRequest(theme=theme, duration_minutes=duration_minutes)
 
                 if not self.broadcaster:
-                    return {"error": "Broadcaster not initialized", "status_code": 503}
+                    return _fail(503, {"error": "Broadcaster not initialized", "status_code": 503})
 
                 context = self.context_manager.get_current_context()
                 if not context:
-                    return {"error": "Context not available"}
+                    return _fail(503, {"error": "Context not available"})
 
                 info = await self.broadcaster.start_session(
                     theme=request.theme,
@@ -571,23 +614,23 @@ class RadioFreeLuna:
 
             except ValidationError as e:
                 logger.warning(f"Streaming start validation error: {e}")
-                return {"error": "Validation Failed", "detail": str(e), "status_code": 422}
+                return _fail(422, {"error": "Validation Failed", "detail": str(e), "status_code": 422})
             except Exception as e:
                 logger.error(f"Failed to start broadcast: {e}", exc_info=True)
-                return {"error": str(e)}
+                return _fail(500, {"error": str(e)})
 
         @self.app.post("/api/streaming/stop")
         async def streaming_stop():
             """Stop the active broadcast (if any)."""
             if not self.broadcaster:
-                return {"error": "Broadcaster not initialized"}
+                return _fail(503, {"error": "Broadcaster not initialized"})
             return await self.broadcaster.stop_session()
 
         @self.app.post("/api/streaming/skip")
         async def streaming_skip():
             """Skip immediately to the next track in the active session."""
             if not self.broadcaster:
-                return {"error": "Broadcaster not initialized"}
+                return _fail(503, {"error": "Broadcaster not initialized"})
             ok = await self.broadcaster.skip_track()
             return {"skipped": ok}
 
@@ -595,7 +638,7 @@ class RadioFreeLuna:
         async def streaming_status():
             """Detailed broadcaster state."""
             if not self.broadcaster:
-                return {"active": False, "error": "Broadcaster not initialized"}
+                return _fail(503, {"active": False, "error": "Broadcaster not initialized"})
             return self.broadcaster.current_status()
 
         @self.app.get("/api/dj/spend")

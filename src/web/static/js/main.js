@@ -118,7 +118,12 @@ class RadioFreeLunaUI {
             });
 
             if (!response.ok) {
-                throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                const body = await response.json().catch(() => ({}));
+                const reason = [body.error || body.message, typeof body.detail === 'string' ? body.detail : null]
+                    .filter(Boolean).join(': ');
+                const failure = new Error(reason || `HTTP ${response.status}: ${response.statusText}`);
+                failure.body = body;
+                throw failure;
             }
 
             return await response.json();
@@ -538,6 +543,9 @@ class RadioFreeLunaUI {
             const result = await this.makeRequest(`${this.apiURL}/requests`, {
                 method: 'POST',
                 body: JSON.stringify({ query, requested_by, message })
+            }).catch(error => {
+                if (error.body?.matches) return error.body;  // 404/409 still list the matches
+                throw error;
             });
 
             if (result.error || !result.queued) {

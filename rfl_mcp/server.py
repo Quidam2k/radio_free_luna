@@ -31,6 +31,18 @@ NOT_RUNNING = (
 mcp = FastMCP("rfl-dj")
 
 
+def _body(resp: httpx.Response) -> dict:
+    """The JSON body. RFL's errors are non-2xx with {"error": ...}, so read that
+    before raise_for_status (#5848)."""
+    try:
+        data = resp.json()
+    except ValueError:
+        data = None
+    if not (isinstance(data, dict) and "error" in data):
+        resp.raise_for_status()
+    return data
+
+
 @mcp.tool()
 async def rfl_start_broadcast(theme: str, duration_minutes: int = 60) -> str:
     """Create a themed DJ session and start broadcasting it on RFL's
@@ -48,8 +60,7 @@ async def rfl_start_broadcast(theme: str, duration_minutes: int = 60) -> str:
             )
     except httpx.ConnectError:
         return NOT_RUNNING
-    resp.raise_for_status()
-    data = resp.json()
+    data = _body(resp)
     if "error" in data:
         return f"Failed to start broadcast: {data['error']}"
     return (
@@ -66,8 +77,7 @@ async def rfl_stop() -> str:
             resp = await client.post(f"{RFL_URL}/api/streaming/stop")
     except httpx.ConnectError:
         return NOT_RUNNING
-    resp.raise_for_status()
-    data = resp.json()
+    data = _body(resp)
     if "error" in data:
         return f"Stop failed: {data['error']}"
     return f"Broadcast stopped: {data}"
@@ -81,8 +91,9 @@ async def rfl_skip() -> str:
             resp = await client.post(f"{RFL_URL}/api/streaming/skip")
     except httpx.ConnectError:
         return NOT_RUNNING
-    resp.raise_for_status()
-    data = resp.json()
+    data = _body(resp)
+    if "error" in data:
+        return f"Skip failed: {data['error']}"
     if not data.get("skipped"):
         return "Nothing to skip — no active broadcast."
     return "Skipped to the next track."
@@ -129,8 +140,7 @@ async def rfl_request_song(query: str, requested_by: str | None = None) -> str:
             )
     except httpx.ConnectError:
         return NOT_RUNNING
-    resp.raise_for_status()
-    data = resp.json()
+    data = _body(resp)
     if not data.get("queued"):
         return data.get("error", f"Could not queue a request for '{query}'.")
     track = data.get("track") or {}
@@ -156,8 +166,7 @@ async def rfl_commentary(text_type: str = "contextual") -> str:
             )
     except httpx.ConnectError:
         return NOT_RUNNING
-    resp.raise_for_status()
-    data = resp.json()
+    data = _body(resp)
     if "error" in data:
         return f"Commentary generation failed: {data['error']}"
     return data.get("content", str(data))
@@ -172,8 +181,7 @@ async def rfl_context() -> str:
             resp = await client.get(f"{RFL_URL}/api/context")
     except httpx.ConnectError:
         return NOT_RUNNING
-    resp.raise_for_status()
-    data = resp.json()
+    data = _body(resp)
     if "error" in data:
         return f"Context unavailable: {data['error']}"
     lines = [data.get("description", "")]

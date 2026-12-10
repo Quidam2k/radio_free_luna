@@ -11,7 +11,8 @@ DJ_LLM=local       an OpenAI-compatible local server (#6914), LM Studio by defau
                    DJ_LOCAL_UNLOAD=ttl:<seconds> (default ttl:300, LM Studio unloads the
                    model after that much idle), after_call (`lms unload` right away), or never.
 DJ_LLM=anthropic   the Anthropic Messages API on its own key (#4154): ANTHROPIC_API_KEY from the
-                   environment, else read from DJ_ANTHROPIC_ENV_FILE. Patter on
+                   environment, else read from the file DJ_ANTHROPIC_ENV_FILE names
+                   (environment or the project .env; no default path). Patter on
                    DJ_PATTER_MODEL (claude-haiku-5-5), planning/picking on DJ_PLANNER_MODEL
                    (claude-sonnet-5-5). Raw HTTPS, not the SDK: anthropic 1.x needs anyio>=4 and
                    FastAPI 0.104 pins anyio<4. Every call is checked against and recorded in the
@@ -26,6 +27,8 @@ import subprocess
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+from dotenv import dotenv_values
 
 from . import spend
 
@@ -168,15 +171,26 @@ def _anthropic_key() -> str:
     key = os.getenv("ANTHROPIC_API_KEY", "").strip()
     if key:
         return key
-    env_file = Path(os.getenv("DJ_ANTHROPIC_ENV_FILE", "Q:/Pantheon/.env"))
-    try:
-        for line in env_file.read_text(encoding="utf-8").splitlines():
-            name, sep, value = line.strip().partition("=")
-            if sep and name.strip() == "ANTHROPIC_API_KEY":
-                return value.strip().strip('"').strip("'")
-    except OSError:
-        pass
+    # offline scripts import this module without loading .env, so read the pointer from it too
+    env_file = (os.getenv("DJ_ANTHROPIC_ENV_FILE", "").strip()
+                or (dotenv_values(PROJECT_ROOT / ".env").get("DJ_ANTHROPIC_ENV_FILE") or "").strip())
+    if env_file:
+        try:
+            for line in Path(env_file).read_text(encoding="utf-8").splitlines():
+                name, sep, value = line.strip().partition("=")
+                if sep and name.strip() == "ANTHROPIC_API_KEY" and value.strip().strip("\"'"):
+                    return value.strip().strip('"').strip("'")
+        except OSError:
+            pass
     raise RuntimeError("ANTHROPIC_API_KEY not found in environment or DJ_ANTHROPIC_ENV_FILE")
+
+
+def anthropic_key_available() -> bool:
+    """For /health: can a key be resolved? Says nothing about its credit balance."""
+    try:
+        return bool(_anthropic_key())
+    except (RuntimeError, ValueError):
+        return False
 
 
 def anthropic_messages(body: dict, purpose: str, timeout: float = _ANTHROPIC_TIMEOUT_S) -> dict:
